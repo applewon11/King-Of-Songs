@@ -616,28 +616,81 @@
 
       const confirmDeleteSong = async () => {
         if (!deleteTargetSong) return;
+        const targetId = deleteTargetSong.id;
+        const targetTitle = deleteTargetSong.title;
+
         try {
+          // 각 참여자가 이미 저장한 투표(music_votes)에서 삭제되는 곡의 점수를 차감해 페이백 처리
+          const updatedBallots = ballots.map((ballot) => {
+            const allocs = ballot.allocations || {};
+            if (Object.prototype.hasOwnProperty.call(allocs, targetId)) {
+              const nextAllocs = { ...allocs };
+              delete nextAllocs[targetId];
+              const nextTotalUsed = Object.values(nextAllocs).reduce(
+                (sum, pts) => sum + (Number(pts) || 0),
+                0
+              );
+              return {
+                ...ballot,
+                allocations: nextAllocs,
+                totalUsed: nextTotalUsed,
+                updatedAt: Date.now(),
+              };
+            }
+            return ballot;
+          });
+
+          const affectedBallots = updatedBallots.filter((b, idx) => b !== ballots[idx]);
+
           if (isSupabaseConfigured) {
-            await supabaseFetch(`music_songs?id=eq.${deleteTargetSong.id}`, {
+            await Promise.all(
+              affectedBallots.map((b) =>
+                supabaseFetch('music_votes?on_conflict=user_id', {
+                  method: 'POST',
+                  headers: {
+                    Prefer: 'resolution=merge-duplicates,return=representation',
+                  },
+                  body: JSON.stringify({
+                    user_id: b.userId,
+                    user_name: b.userName,
+                    allocations: b.allocations,
+                    total_used: b.totalUsed,
+                    updated_at: b.updatedAt,
+                  }),
+                })
+              )
+            );
+
+            await supabaseFetch(`music_songs?id=eq.${targetId}`, {
               method: 'DELETE',
             });
             await fetchSharedData();
           } else {
-            setSongs((prev) => prev.filter((s) => s.id !== deleteTargetSong.id));
+            setSongs((prev) => prev.filter((s) => s.id !== targetId));
+            setBallots(updatedBallots);
           }
 
-          if (playingSongId === deleteTargetSong.id) {
+          if (playingSongId === targetId) {
             setPlayingSongId(null);
           }
+
+          const refundedPoints = Number(myAllocations[targetId]) || 0;
           setMyAllocations((prev) => {
             const next = { ...prev };
-            delete next[deleteTargetSong.id];
+            delete next[targetId];
             return next;
           });
-          showToast(`'${deleteTargetSong.title}' 곡이 삭제되었습니다.`);
+
+          if (refundedPoints > 0) {
+            showToast(
+              `'${targetTitle}' 곡이 삭제되고 배분했던 ${refundedPoints}점이 페이백되었습니다!`
+            );
+          } else {
+            showToast(`'${targetTitle}' 곡이 삭제되었습니다.`);
+          }
         } catch (err) {
           console.error('Delete song error:', err);
-          showToast('삭제 중 오류가 발생했습니다.', 'error');
+          showToast('삭제 및 점수 페이백 처리 중 오류가 발생했습니다.', 'error');
         } finally {
           setDeleteTargetSong(null);
         }
@@ -1847,7 +1900,7 @@
                 </h3>
                 <p className="text-sm text-slate-400 mb-6">
                   <strong className="text-amber-300">&apos;{deleteTargetSong.title}&apos;</strong>
-                  {isAdmin && ` (추천: ${deleteTargetSong.nominatorName})`} 곡을 삭제하면 모든 친구의 화면에서 즉시 제거됩니다.
+                  {isAdmin && ` (추천: ${deleteTargetSong.nominatorName})`} 곡을 삭제하면 모든 친구의 화면에서 즉시 제거되고, 해당 곡에 투표했던 점수도 각자의 투표 예산으로 자동 페이백됩니다.
                 </p>
                 <div className="flex gap-2.5">
                   <button
