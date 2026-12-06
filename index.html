@@ -207,6 +207,19 @@
       const [toast, setToast] = useState(null);
       const [deleteTargetSong, setDeleteTargetSong] = useState(null);
       const [timeLeft, setTimeLeft] = useState(() => getTimeRemaining(DEADLINE_ISO));
+      const [showGuideModal, setShowGuideModal] = useState(true);
+
+      // ESC 키로 이용방법 안내 팝업 닫기
+      useEffect(() => {
+        if (!showGuideModal) return;
+        const handleKeyDown = (e) => {
+          if (e.key === 'Escape' || e.key === 'Esc') {
+            setShowGuideModal(false);
+          }
+        };
+        window.addEventListener('keydown', handleKeyDown);
+        return () => window.removeEventListener('keydown', handleKeyDown);
+      }, [showGuideModal]);
 
       const showToast = (message, type = 'success') => {
         setToast({ message, type });
@@ -835,6 +848,14 @@
                     🔑 시상식 입장하기
                   </button>
 
+                  <button
+                    type="button"
+                    onClick={() => setShowGuideModal(true)}
+                    className="w-full py-2.5 px-4 rounded-xl font-semibold text-xs sm:text-sm text-amber-300 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 transition cursor-pointer"
+                  >
+                    📖 시상식 목적 &amp; 이용방법 자세히 보기
+                  </button>
+
                   <div className="pt-3 border-t border-white/5 flex items-center justify-between text-xs text-slate-400">
                     <span>공유된 후보곡: <strong className="text-slate-200">{songs.length}곡</strong></span>
                     <span>투표 완료: <strong className="text-emerald-400">{ballots.length} / {allAccounts.length}명</strong></span>
@@ -846,6 +867,68 @@
             <footer className="relative z-10 text-center py-4 text-xs text-slate-500">
               2026 Friends Music Awards • Supabase Cloud Sync
             </footer>
+
+            {/* 로그인 화면에서도 이용방법 안내 팝업 열기 가능 */}
+            {showGuideModal && (
+              <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
+                <div className="bg-slate-900 border border-amber-400/40 rounded-3xl max-w-lg w-full p-6 sm:p-7 shadow-2xl relative space-y-5 max-h-[90vh] overflow-y-auto">
+                  <button
+                    type="button"
+                    onClick={() => setShowGuideModal(false)}
+                    aria-label="안내 팝업 닫기"
+                    title="닫기 (X / ESC)"
+                    className="absolute top-4 right-4 w-9 h-9 rounded-full bg-white/10 hover:bg-rose-500/80 text-slate-200 hover:text-white flex items-center justify-center font-bold transition cursor-pointer"
+                  >
+                    ✕
+                  </button>
+
+                  <div className="pr-8">
+                    <span className="inline-block text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 mb-2">
+                      🎉 2026 올해의 음악시상식 안내
+                    </span>
+                    <h2 className="text-xl sm:text-2xl font-extrabold text-white">
+                      우리끼리 만드는 올해의 명곡 시상식
+                    </h2>
+                    <p className="text-xs sm:text-sm text-slate-300 mt-2 leading-relaxed">
+                      2026년 한 해 동안 가장 좋았고 자주 들었던 최고의 노래를 함께 공유하고, 각자의 점수를 모아 <strong className="text-amber-300">2026 올해의 노래 1위</strong>를 뽑는 우리만의 프라이빗 음악 시상식입니다.
+                    </p>
+                  </div>
+
+                  <div className="space-y-3 bg-slate-950/80 border border-white/10 rounded-2xl p-4 text-xs sm:text-sm">
+                    <h3 className="font-extrabold text-amber-300 text-sm">📌 이용방법 한눈에 보기</h3>
+
+                    <div className="flex items-start gap-2.5">
+                      <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 font-bold text-xs shrink-0">1. 자유로운 친구 초대</span>
+                      <p className="text-slate-300 leading-relaxed">
+                        로그인 후 <strong className="text-white">계정 안내</strong> 탭에서 함께하고 싶은 새 친구를 누구나 자유롭게 초대할 수 있습니다. (초대 후 내 비밀번호도 직접 변경 가능)
+                      </p>
+                    </div>
+
+                    <div className="flex items-start gap-2.5">
+                      <span className="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-300 font-bold text-xs shrink-0">2. 올해의 곡 후보 등록</span>
+                      <p className="text-slate-300 leading-relaxed">
+                        참여한 친구들 누구나 <strong className="text-white">1인당 최대 3곡</strong>까지 유튜브 링크와 추천평을 올려 시상식 후보로 세울 수 있으며, 등록된 곡은 바로 미리듣기가 가능합니다.
+                      </p>
+                    </div>
+
+                    <div className="flex items-start gap-2.5">
+                      <span className="px-2 py-0.5 rounded-md bg-indigo-500/20 text-indigo-300 font-bold text-xs shrink-0">3. 총 50점 투표 규칙</span>
+                      <p className="text-slate-300 leading-relaxed">
+                        각자 <strong className="text-amber-300">총 50점</strong>의 투표 점수를 가지고 있으며, <strong className="text-white">한 곡당 최대 15점</strong>까지 원하는 만큼 나눠 줄 수 있습니다. 점수를 조절한 뒤 <strong className="text-emerald-300">투표 저장하기</strong>를 누르면 실시간 순위에 반영됩니다.
+                      </p>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowGuideModal(false)}
+                    className="w-full py-3 rounded-xl font-extrabold text-sm text-slate-950 bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-500 hover:brightness-105 transition cursor-pointer"
+                  >
+                    알겠습니다! 로그인하러 가기 (X)
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         );
       }
