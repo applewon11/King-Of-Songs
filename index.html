@@ -1,0 +1,1452 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>2026 올해의 음악시상식 - King Of Songs</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Pretendard / Inter 폰트 -->
+  <link rel="stylesheet" as="style" crossorigin href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css" />
+  <!-- React 18 & Babel (별도 빌드 없이 브라우저에서 즉시 실행) -->
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    body {
+      font-family: 'Pretendard', -apple-system, BlinkMacSystemFont, system-ui, Roboto, sans-serif;
+      background-color: #07080f;
+      color: #f1f5f9;
+    }
+  </style>
+</head>
+<body class="bg-[#07080f] text-slate-100 antialiased selection:bg-amber-500/30 selection:text-amber-200">
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useMemo } = React;
+
+    // ============================================================================
+    // [1] 참여자 6명 계정 설정 영역 (원하는 친구들의 아이디, 비밀번호, 이름으로 수정하세요)
+    // ============================================================================
+    const ACCOUNTS = [
+      { id: 'sw', pw: 'ws', name: '승원', color: 'from-amber-400 to-yellow-600' },
+      { id: 'jh', pw: 'hj', name: '지훈', color: 'from-purple-400 to-indigo-600' },
+      { id: 'ms', pw: 'sm', name: '민수', color: 'from-emerald-400 to-teal-600' },
+      { id: 'yj', pw: 'jy', name: '유진', color: 'from-rose-400 to-pink-600' },
+      { id: 'sh', pw: 'hs', name: '서현', color: 'from-sky-400 to-blue-600' },
+      { id: 'dh', pw: 'hd', name: '도현', color: 'from-orange-400 to-red-600' },
+    ];
+
+    // 투표 규칙 상수
+    const MAX_SONGS_PER_USER = 3;
+    const TOTAL_POINTS_BUDGET = 50;
+    const MAX_POINTS_PER_SONG = 15;
+    // 마감 시간: 2026년 12월 31일 23:59:59 KST
+    const DEADLINE_ISO = '2026-12-31T23:59:59+09:00';
+
+    // ============================================================================
+    // [2] Supabase 연결 설정 (끝에 /rest/v1/ 없이 .supabase.co 까지만 입력)
+    // ============================================================================
+    const SUPABASE_URL = 'https://ccixjjvhmzxuwixyhajt.supabase.co';
+    const SUPABASE_ANON_KEY = 'sb_publishable_ozREoTyktH4_m3MJwSHvAQ_caLIPF05';
+
+    const cleanBaseUrl = SUPABASE_URL.replace(/\/rest\/v1\/?$/, '').replace(/\/$/, '');
+    const isSupabaseConfigured = Boolean(cleanBaseUrl && SUPABASE_ANON_KEY);
+
+    async function supabaseFetch(path, options = {}) {
+      const res = await fetch(`${cleanBaseUrl}/rest/v1/${path}`, {
+        ...options,
+        headers: {
+          apikey: SUPABASE_ANON_KEY,
+          Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+          'Content-Type': 'application/json',
+          Prefer: 'return=representation',
+          ...(options.headers || {}),
+        },
+      });
+      if (!res.ok) {
+        const errText = await res.text();
+        throw new Error(errText || 'Supabase request failed');
+      }
+      const text = await res.text();
+      return text ? JSON.parse(text) : [];
+    }
+
+    // ============================================================================
+    // [3] 유틸리티 함수: 유튜브 URL 파싱 & 카운트다운 계산
+    // ============================================================================
+    function extractYouTubeId(url) {
+      if (!url) return null;
+      const trimmed = url.trim();
+      const patterns = [
+        /(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/|youtube\.com\/shorts\/|music\.youtube\.com\/watch\?v=)([a-zA-Z0-9_-]{11})/,
+        /^([a-zA-Z0-9_-]{11})$/
+      ];
+      for (const pattern of patterns) {
+        const match = trimmed.match(pattern);
+        if (match && match[1]) return match[1];
+      }
+      return null;
+    }
+
+    function getTimeRemaining(deadlineStr) {
+      const total = Date.parse(deadlineStr) - Date.now();
+      if (total <= 0) {
+        return { total: 0, days: 0, hours: 0, minutes: 0, seconds: 0, isClosed: true };
+      }
+      const seconds = Math.floor((total / 1000) % 60);
+      const minutes = Math.floor((total / 1000 / 60) % 60);
+      const hours = Math.floor((total / (1000 * 60 * 60)) % 24);
+      const days = Math.floor(total / (1000 * 60 * 60 * 24));
+      return { total, days, hours, minutes, seconds, isClosed: false };
+    }
+
+    // ============================================================================
+    // [4] 메인 애플리케이션 컴포넌트
+    // ============================================================================
+    function App() {
+      const [syncStatus, setSyncStatus] = useState(
+        isSupabaseConfigured ? 'connecting' : 'demo'
+      );
+
+      const [currentUser, setCurrentUser] = useState(null);
+      const [loginId, setLoginId] = useState('');
+      const [loginPw, setLoginPw] = useState('');
+      const [loginError, setLoginError] = useState('');
+      const [showAccountsDrawer, setShowAccountsDrawer] = useState(false);
+
+      const [songs, setSongs] = useState([]);
+      const [ballots, setBallots] = useState([]);
+
+      const [myAllocations, setMyAllocations] = useState({});
+      const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+      const [isSavingVote, setIsSavingVote] = useState(false);
+
+      const [activeTab, setActiveTab] = useState('vote_and_nominate');
+      const [showNominateForm, setShowNominateForm] = useState(false);
+      const [songTitle, setSongTitle] = useState('');
+      const [songArtist, setSongArtist] = useState('');
+      const [songYoutubeUrl, setSongYoutubeUrl] = useState('');
+      const [songComment, setSongComment] = useState('');
+      const [isAddingSong, setIsAddingSong] = useState(false);
+
+      const [playingSongId, setPlayingSongId] = useState(null);
+      const [toast, setToast] = useState(null);
+      const [deleteTargetSong, setDeleteTargetSong] = useState(null);
+      const [timeLeft, setTimeLeft] = useState(() => getTimeRemaining(DEADLINE_ISO));
+
+      const showToast = (message, type = 'success') => {
+        setToast({ message, type });
+        setTimeout(() => {
+          setToast((prev) => (prev?.message === message ? null : prev));
+        }, 3500);
+      };
+
+      // 1. 마감 타이머 1초마다 업데이트
+      useEffect(() => {
+        const timer = setInterval(() => {
+          setTimeLeft(getTimeRemaining(DEADLINE_ISO));
+        }, 1000);
+        return () => clearInterval(timer);
+      }, []);
+
+      // 2. Supabase 데이터 불러오기 및 주기적 동기화 (5초 간격)
+      const fetchSharedData = async () => {
+        if (!isSupabaseConfigured) return;
+        try {
+          const [fetchedSongs, fetchedBallots] = await Promise.all([
+            supabaseFetch('music_songs?select=*&order=created_at.asc'),
+            supabaseFetch('music_votes?select=*'),
+          ]);
+
+          setSongs(
+            fetchedSongs.map((row) => ({
+              id: row.id,
+              title: row.title,
+              artist: row.artist,
+              youtubeId: row.youtube_id,
+              youtubeUrl: row.youtube_url,
+              comment: row.comment,
+              nominatorId: row.nominator_id,
+              nominatorName: row.nominator_name,
+              createdAt: row.created_at,
+            }))
+          );
+
+          setBallots(
+            fetchedBallots.map((row) => ({
+              id: row.user_id,
+              userId: row.user_id,
+              userName: row.user_name,
+              allocations: row.allocations || {},
+              totalUsed: row.total_used || 0,
+              updatedAt: row.updated_at,
+            }))
+          );
+
+          setSyncStatus('connected');
+        } catch (err) {
+          console.error('Supabase sync error:', err);
+          setSyncStatus('error');
+        }
+      };
+
+      useEffect(() => {
+        if (!isSupabaseConfigured) {
+          setSyncStatus('demo');
+          return;
+        }
+        fetchSharedData();
+        const interval = setInterval(fetchSharedData, 5000);
+        return () => clearInterval(interval);
+      }, []);
+
+      // 3. 로그인한 사용자의 기존 투표 내역 동기화
+      useEffect(() => {
+        if (!currentUser) {
+          setMyAllocations({});
+          setHasUnsavedChanges(false);
+          return;
+        }
+        const existingBallot = ballots.find((b) => b.userId === currentUser.id);
+        if (existingBallot && !hasUnsavedChanges) {
+          const validSongIds = new Set(songs.map((s) => s.id));
+          const cleaned = {};
+          Object.entries(existingBallot.allocations || {}).forEach(([sId, pts]) => {
+            if (validSongIds.has(sId) && pts > 0) {
+              cleaned[sId] = pts;
+            }
+          });
+          setMyAllocations(cleaned);
+        }
+      }, [currentUser, ballots, songs, hasUnsavedChanges]);
+
+      const myNominatedSongs = useMemo(() => {
+        if (!currentUser) return [];
+        return songs.filter((s) => s.nominatorId === currentUser.id);
+      }, [songs, currentUser]);
+
+      const usedPoints = useMemo(() => {
+        return Object.values(myAllocations).reduce((acc, val) => acc + (Number(val) || 0), 0);
+      }, [myAllocations]);
+
+      const remainingPoints = TOTAL_POINTS_BUDGET - usedPoints;
+
+      const mySubmittedBallot = useMemo(() => {
+        if (!currentUser) return null;
+        return ballots.find((b) => b.userId === currentUser.id) || null;
+      }, [ballots, currentUser]);
+
+      const rankedSongs = useMemo(() => {
+        const scoreMap = {};
+        const voterBreakdownMap = {};
+
+        songs.forEach((s) => {
+          scoreMap[s.id] = 0;
+          voterBreakdownMap[s.id] = [];
+        });
+
+        ballots.forEach((ballot) => {
+          const allocs = ballot.allocations || {};
+          Object.entries(allocs).forEach(([songId, pts]) => {
+            const numericPts = Number(pts) || 0;
+            if (numericPts > 0 && scoreMap[songId] !== undefined) {
+              scoreMap[songId] += numericPts;
+              voterBreakdownMap[songId].push({
+                userId: ballot.userId,
+                userName: ballot.userName,
+                points: numericPts,
+              });
+            }
+          });
+        });
+
+        return songs
+          .map((song) => ({
+            ...song,
+            totalScore: scoreMap[song.id] || 0,
+            voters: (voterBreakdownMap[song.id] || []).sort((a, b) => b.points - a.points),
+          }))
+          .sort((a, b) => b.totalScore - a.totalScore || (a.createdAt || 0) - (b.createdAt || 0));
+      }, [songs, ballots]);
+
+      const handleLogin = (e) => {
+        if (e) e.preventDefault();
+        setLoginError('');
+        const trimmedId = loginId.trim().toLowerCase();
+        const trimmedPw = loginPw.trim().toLowerCase();
+
+        if (!trimmedId || !trimmedPw) {
+          setLoginError('아이디와 비밀번호를 모두 입력해주세요.');
+          return;
+        }
+
+        const matched = ACCOUNTS.find(
+          (acc) => acc.id.toLowerCase() === trimmedId && acc.pw.toLowerCase() === trimmedPw
+        );
+
+        if (!matched) {
+          setLoginError('등록된 6명의 친구 계정이 아니거나 비밀번호가 일치하지 않습니다.');
+          return;
+        }
+
+        setCurrentUser(matched);
+        setHasUnsavedChanges(false);
+        setLoginId('');
+        setLoginPw('');
+        showToast(`${matched.name}님 환영합니다! 올해의 명곡을 추천하고 투표해주세요.`);
+      };
+
+      const handleQuickLogin = (acc) => {
+        setLoginId(acc.id);
+        setLoginPw(acc.pw);
+        setLoginError('');
+        setCurrentUser(acc);
+        setHasUnsavedChanges(false);
+        showToast(`${acc.name}님(${acc.id}) 계정으로 즉시 입장했습니다.`);
+      };
+
+      const handleLogout = () => {
+        setCurrentUser(null);
+        setMyAllocations({});
+        setHasUnsavedChanges(false);
+        setPlayingSongId(null);
+      };
+
+      const handleAddSong = async (e) => {
+        e.preventDefault();
+        if (!currentUser) return;
+        if (timeLeft.isClosed) {
+          showToast('투표 및 추천 기간이 마감되었습니다.', 'error');
+          return;
+        }
+        if (myNominatedSongs.length >= MAX_SONGS_PER_USER) {
+          showToast(`1인당 최대 ${MAX_SONGS_PER_USER}곡까지만 등록할 수 있습니다.`, 'error');
+          return;
+        }
+
+        const ytId = extractYouTubeId(songYoutubeUrl);
+        if (!ytId) {
+          showToast('올바른 유튜브 동영상 링크를 입력해주세요.', 'error');
+          return;
+        }
+
+        if (!songTitle.trim() || !songArtist.trim()) {
+          showToast('곡 제목과 아티스트를 모두 입력해주세요.', 'error');
+          return;
+        }
+
+        setIsAddingSong(true);
+        try {
+          const newSongPayload = {
+            title: songTitle.trim(),
+            artist: songArtist.trim(),
+            youtube_id: ytId,
+            youtube_url: songYoutubeUrl.trim(),
+            comment: songComment.trim(),
+            nominator_id: currentUser.id,
+            nominator_name: currentUser.name,
+            created_at: Date.now(),
+          };
+
+          if (isSupabaseConfigured) {
+            await supabaseFetch('music_songs', {
+              method: 'POST',
+              body: JSON.stringify(newSongPayload),
+            });
+            await fetchSharedData();
+          } else {
+            setSongs((prev) => [
+              ...prev,
+              {
+                id: `song_${Date.now()}`,
+                title: newSongPayload.title,
+                artist: newSongPayload.artist,
+                youtubeId: newSongPayload.youtube_id,
+                youtubeUrl: newSongPayload.youtube_url,
+                comment: newSongPayload.comment,
+                nominatorId: newSongPayload.nominator_id,
+                nominatorName: newSongPayload.nominator_name,
+                createdAt: newSongPayload.created_at,
+              },
+            ]);
+          }
+
+          setSongTitle('');
+          setSongArtist('');
+          setSongYoutubeUrl('');
+          setSongComment('');
+          setShowNominateForm(false);
+          showToast('추천곡이 등록되었습니다!');
+        } catch (err) {
+          console.error('Error adding song:', err);
+          showToast('곡 등록 중 오류가 발생했습니다. Supabase 테이블 설정을 확인해주세요.', 'error');
+        } finally {
+          setIsAddingSong(false);
+        }
+      };
+
+      const confirmDeleteSong = async () => {
+        if (!deleteTargetSong) return;
+        try {
+          if (isSupabaseConfigured) {
+            await supabaseFetch(`music_songs?id=eq.${deleteTargetSong.id}`, {
+              method: 'DELETE',
+            });
+            await fetchSharedData();
+          } else {
+            setSongs((prev) => prev.filter((s) => s.id !== deleteTargetSong.id));
+          }
+
+          if (playingSongId === deleteTargetSong.id) {
+            setPlayingSongId(null);
+          }
+          setMyAllocations((prev) => {
+            const next = { ...prev };
+            delete next[deleteTargetSong.id];
+            return next;
+          });
+          showToast(`'${deleteTargetSong.title}' 곡이 삭제되었습니다.`);
+        } catch (err) {
+          console.error('Delete song error:', err);
+          showToast('삭제 중 오류가 발생했습니다.', 'error');
+        } finally {
+          setDeleteTargetSong(null);
+        }
+      };
+
+      const handlePointChange = (songId, requestedPoints) => {
+        if (timeLeft.isClosed) return;
+        const clamped = Math.max(0, Math.min(MAX_POINTS_PER_SONG, Math.round(requestedPoints)));
+        const otherUsed = Object.entries(myAllocations).reduce((sum, [id, pts]) => {
+          if (id === songId) return sum;
+          return sum + (Number(pts) || 0);
+        }, 0);
+        const maxAllowedForThisSong = Math.min(MAX_POINTS_PER_SONG, TOTAL_POINTS_BUDGET - otherUsed);
+        const finalPoints = Math.min(clamped, Math.max(0, maxAllowedForThisSong));
+
+        setMyAllocations((prev) => {
+          const next = { ...prev };
+          if (finalPoints <= 0) {
+            delete next[songId];
+          } else {
+            next[songId] = finalPoints;
+          }
+          return next;
+        });
+        setHasUnsavedChanges(true);
+      };
+
+      const handleSaveVote = async () => {
+        if (!currentUser) return;
+        if (timeLeft.isClosed) {
+          showToast('투표 기간이 마감되었습니다.', 'error');
+          return;
+        }
+        if (usedPoints === 0) {
+          showToast('최소 1점 이상 배분한 후 투표를 저장해주세요.', 'error');
+          return;
+        }
+        if (usedPoints > TOTAL_POINTS_BUDGET) {
+          showToast(`총 ${TOTAL_POINTS_BUDGET}점을 초과할 수 없습니다.`, 'error');
+          return;
+        }
+
+        setIsSavingVote(true);
+        try {
+          const cleanAllocations = {};
+          Object.entries(myAllocations).forEach(([sId, pts]) => {
+            if (pts > 0) cleanAllocations[sId] = pts;
+          });
+
+          const votePayload = {
+            user_id: currentUser.id,
+            user_name: currentUser.name,
+            allocations: cleanAllocations,
+            total_used: usedPoints,
+            updated_at: Date.now(),
+          };
+
+          if (isSupabaseConfigured) {
+            await supabaseFetch('music_votes?on_conflict=user_id', {
+              method: 'POST',
+              headers: {
+                Prefer: 'resolution=merge-duplicates,return=representation',
+              },
+              body: JSON.stringify(votePayload),
+            });
+            await fetchSharedData();
+          } else {
+            setBallots((prev) => {
+              const filtered = prev.filter((b) => b.userId !== currentUser.id);
+              return [
+                ...filtered,
+                {
+                  id: currentUser.id,
+                  userId: currentUser.id,
+                  userName: currentUser.name,
+                  allocations: cleanAllocations,
+                  totalUsed: usedPoints,
+                  updatedAt: Date.now(),
+                },
+              ];
+            });
+          }
+
+          setHasUnsavedChanges(false);
+          showToast(`${currentUser.name}님의 투표(${usedPoints}점 배분)가 저장되었습니다!`);
+        } catch (err) {
+          console.error('Save vote error:', err);
+          showToast('투표 저장 중 오류가 발생했습니다.', 'error');
+        } finally {
+          setIsSavingVote(false);
+        }
+      };
+
+      // ============================================================================
+      // [5] 로그인 화면 렌더링
+      // ============================================================================
+      if (!currentUser) {
+        return (
+          <div className="min-h-screen bg-[#07080f] text-slate-100 flex flex-col justify-between relative overflow-hidden">
+            <div className="pointer-events-none fixed inset-0 overflow-hidden">
+              <div className="absolute -top-40 -left-40 w-96 h-96 bg-amber-500/15 rounded-full blur-[120px]" />
+              <div className="absolute top-1/3 -right-40 w-96 h-96 bg-indigo-600/20 rounded-full blur-[120px]" />
+              <div className="absolute -bottom-40 left-1/3 w-96 h-96 bg-emerald-500/10 rounded-full blur-[120px]" />
+            </div>
+
+            <header className="relative z-10 max-w-5xl w-full mx-auto px-4 pt-6 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-amber-400 font-semibold text-xs sm:text-sm tracking-wider uppercase">
+                <span>🏆</span>
+                <span>2026 King Of Songs</span>
+              </div>
+
+              <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/5 border border-white/10 text-[11px]">
+                {syncStatus === 'connected' ? (
+                  <span className="text-emerald-300 font-medium">● 실시간 공유 DB 연결됨</span>
+                ) : syncStatus === 'error' ? (
+                  <span className="text-rose-300 font-medium">● DB 테이블 연결 확인 필요</span>
+                ) : (
+                  <span className="text-amber-300 font-medium">● 서버 동기화 중...</span>
+                )}
+              </div>
+            </header>
+
+            <main className="relative z-10 flex-1 flex items-center justify-center px-4 py-8">
+              <div className="w-full max-w-md">
+                <div className="text-center mb-7">
+                  <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-gradient-to-br from-amber-400 via-yellow-500 to-amber-600 text-slate-950 shadow-lg shadow-amber-500/25 mb-4 text-3xl">
+                    🏆
+                  </div>
+                  <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs font-medium mb-2.5">
+                    <span>✨ 친구 6명 전용 실시간 투표 시상식</span>
+                  </div>
+                  <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight bg-gradient-to-r from-white via-amber-100 to-amber-300 bg-clip-text text-transparent">
+                    2026 올해의 음악시상식
+                  </h1>
+                  <p className="text-slate-400 text-xs sm:text-sm mt-2">
+                    각자 기기에서 접속해도 추천곡과 점수가 실시간으로 동기화됩니다.
+                  </p>
+                </div>
+
+                <div className="mb-5 bg-white/[0.03] border border-white/10 rounded-2xl p-3.5 flex items-center justify-between">
+                  <div className="flex items-center gap-2 text-xs text-slate-300">
+                    <span>⏳ 2026.12.31 자정 마감까지</span>
+                  </div>
+                  {timeLeft.isClosed ? (
+                    <span className="text-xs font-bold text-rose-400 bg-rose-500/10 px-2.5 py-1 rounded-full">
+                      투표 마감됨
+                    </span>
+                  ) : (
+                    <div className="font-mono text-xs sm:text-sm font-bold text-amber-300">
+                      {timeLeft.days}일 {String(timeLeft.hours).padStart(2, '0')}시간{' '}
+                      {String(timeLeft.minutes).padStart(2, '0')}분 {String(timeLeft.seconds).padStart(2, '0')}초
+                    </div>
+                  )}
+                </div>
+
+                <form
+                  onSubmit={handleLogin}
+                  className="bg-slate-900/85 backdrop-blur-xl border border-white/10 rounded-3xl p-6 sm:p-7 shadow-2xl space-y-4"
+                >
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
+                      아이디 (이름 약자)
+                    </label>
+                    <input
+                      type="text"
+                      value={loginId}
+                      onChange={(e) => setLoginId(e.target.value)}
+                      placeholder="예: sw"
+                      autoComplete="off"
+                      className="w-full bg-slate-950/90 border border-white/15 focus:border-amber-400 focus:ring-2 focus:ring-amber-400/20 rounded-xl px-4 py-3 text-slate-100 placeholder-slate-600 outline-none transition"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
+                      비밀번호
+                    </label>
+                    <input
+                      type="password"
+                      value={loginPw}
+                      onChange={(e) => setLoginPw(e.target.value)}
+                      placeholder="예: ws"
+                      className="w-full bg-slate-950/90 border border-white/15 focus:border-amber-400 focus:ring-2 focus:ring-amber-400/20 rounded-xl px-4 py-3 text-slate-100 placeholder-slate-600 outline-none transition"
+                    />
+                  </div>
+
+                  {loginError && (
+                    <div className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-xl p-3">
+                      ⚠️ {loginError}
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    className="w-full py-3.5 px-4 rounded-xl font-bold text-slate-950 bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 active:scale-[0.99] transition shadow-lg shadow-amber-500/20 cursor-pointer"
+                  >
+                    🔑 시상식 입장하기
+                  </button>
+
+                  <div className="pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowAccountsDrawer((prev) => !prev)}
+                      className="w-full py-2.5 px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-amber-300 flex items-center justify-between transition"
+                    >
+                      <span>👥 참여 친구 6명 계정 확인 / 바로 입장</span>
+                      <span>{showAccountsDrawer ? '▲' : '▼'}</span>
+                    </button>
+
+                    {showAccountsDrawer && (
+                      <div className="mt-3 p-3 rounded-2xl bg-slate-950/90 border border-white/10 space-y-2.5">
+                        <div className="grid grid-cols-2 gap-2">
+                          {ACCOUNTS.map((acc) => {
+                            const hasVoted = ballots.some((b) => b.userId === acc.id);
+                            return (
+                              <button
+                                key={acc.id}
+                                type="button"
+                                onClick={() => handleQuickLogin(acc)}
+                                className="flex items-center justify-between p-2.5 rounded-xl bg-white/[0.04] hover:bg-amber-500/15 border border-white/10 hover:border-amber-400/40 text-left transition"
+                              >
+                                <div>
+                                  <div className="text-xs font-bold text-white flex items-center gap-1">
+                                    <span>{acc.name}</span>
+                                    {hasVoted && <span className="text-emerald-400">✓</span>}
+                                  </div>
+                                  <div className="text-[11px] font-mono text-slate-400">
+                                    {acc.id} / {acc.pw}
+                                  </div>
+                                </div>
+                                <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-400/15 text-amber-300">
+                                  입장
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="pt-3 border-t border-white/5 flex items-center justify-between text-xs text-slate-400">
+                    <span>공유된 후보곡: <strong className="text-slate-200">{songs.length}곡</strong></span>
+                    <span>투표 완료: <strong className="text-emerald-400">{ballots.length} / {ACCOUNTS.length}명</strong></span>
+                  </div>
+                </form>
+              </div>
+            </main>
+
+            <footer className="relative z-10 text-center py-4 text-xs text-slate-500">
+              2026 King Of Songs • Friends Music Awards
+            </footer>
+          </div>
+        );
+      }
+
+      // ============================================================================
+      // [6] 메인 시상식 대시보드 렌더링
+      // ============================================================================
+      return (
+        <div className="min-h-screen bg-[#07080f] text-slate-100 pb-28">
+          <header className="sticky top-0 z-30 bg-[#07080f]/90 backdrop-blur-xl border-b border-white/10">
+            <div className="max-w-6xl mx-auto px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-amber-400 to-yellow-600 flex items-center justify-center text-slate-950 text-xl shadow-md">
+                  🏆
+                </div>
+                <div>
+                  <h1 className="font-extrabold text-base sm:text-lg tracking-tight text-white flex items-center gap-2">
+                    <span>2026 올해의 음악시상식</span>
+                    <span className="hidden sm:inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                      ● 실시간 DB 연동
+                    </span>
+                  </h1>
+                  <div className="text-xs text-slate-400">
+                    {timeLeft.isClosed ? (
+                      <span className="text-rose-400 font-semibold">2026년 12월 31일 투표 마감</span>
+                    ) : (
+                      <span>
+                        마감까지{' '}
+                        <strong className="text-amber-300 font-mono">
+                          {timeLeft.days}일 {String(timeLeft.hours).padStart(2, '0')}:
+                          {String(timeLeft.minutes).padStart(2, '0')}:
+                          {String(timeLeft.seconds).padStart(2, '0')}
+                        </strong>
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2.5">
+                <div className="flex items-center gap-2 bg-white/5 border border-white/10 rounded-full pl-1.5 pr-3.5 py-1">
+                  <div
+                    className={`w-7 h-7 rounded-full bg-gradient-to-br ${currentUser.color} flex items-center justify-center text-xs font-bold text-white shadow`}
+                  >
+                    {currentUser.name.slice(0, 1)}
+                  </div>
+                  <div className="text-xs">
+                    <span className="font-bold text-white">{currentUser.name}</span>
+                    <span className="text-slate-400 ml-1">({currentUser.id})</span>
+                  </div>
+                </div>
+                <button
+                  onClick={handleLogout}
+                  className="px-3 py-1.5 rounded-full bg-white/5 hover:bg-rose-500/20 text-xs text-slate-300 hover:text-rose-300 border border-white/10 transition"
+                >
+                  로그아웃
+                </button>
+              </div>
+            </div>
+
+            <div className="bg-white/[0.02] border-t border-white/5">
+              <div className="max-w-6xl mx-auto px-4 py-2 flex items-center justify-between gap-2 overflow-x-auto">
+                <span className="text-[11px] font-medium text-slate-400 shrink-0">
+                  👥 참여 현황 ({ballots.length}/{ACCOUNTS.length}명 투표완료)
+                </span>
+                <div className="flex items-center gap-1.5">
+                  {ACCOUNTS.map((acc) => {
+                    const hasVoted = ballots.some((b) => b.userId === acc.id);
+                    const nomCount = songs.filter((s) => s.nominatorId === acc.id).length;
+                    const isMe = acc.id === currentUser.id;
+                    return (
+                      <div
+                        key={acc.id}
+                        className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] border shrink-0 ${
+                          hasVoted
+                            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                            : isMe
+                            ? 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+                            : 'bg-white/5 border-white/10 text-slate-400'
+                        }`}
+                      >
+                        <span className="font-semibold">{acc.name}</span>
+                        <span className="text-[10px] opacity-75">({nomCount}/3곡)</span>
+                        {hasVoted ? <span>✓</span> : <span className="w-1.5 h-1.5 rounded-full bg-slate-600" />}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </header>
+
+          <main className="max-w-6xl mx-auto px-4 pt-6">
+            <div className="grid grid-cols-3 gap-2 p-1.5 bg-slate-900/90 border border-white/10 rounded-2xl mb-6 max-w-2xl mx-auto">
+              <button
+                onClick={() => setActiveTab('vote_and_nominate')}
+                className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold transition ${
+                  activeTab === 'vote_and_nominate'
+                    ? 'bg-gradient-to-r from-amber-400 to-yellow-500 text-slate-950 shadow-md'
+                    : 'text-slate-400 hover:text-white hover:bg-white/5'
+                }`}
+              >
+                🎵 곡 추천 &amp; 투표 ({songs.length})
+              </button>
+              <button
+                onClick={() => setActiveTab('leaderboard')}
+                className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold transition ${
+                  activeTab === 'leaderboard'
+                    ? 'bg-gradient-to-r from-amber-400 to-yellow-500 text-slate-950 shadow-md'
+                    : 'text-slate-400 hover:text-white hover:bg-white/5'
+                }`}
+              >
+                🏆 실시간 순위
+              </button>
+              <button
+                onClick={() => setActiveTab('accounts')}
+                className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold transition ${
+                  activeTab === 'accounts'
+                    ? 'bg-gradient-to-r from-amber-400 to-yellow-500 text-slate-950 shadow-md'
+                    : 'text-slate-400 hover:text-white hover:bg-white/5'
+                }`}
+              >
+                👥 계정 안내
+              </button>
+            </div>
+
+            {activeTab === 'vote_and_nominate' && (
+              <div className="space-y-6">
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                  <div className="lg:col-span-7 bg-gradient-to-br from-slate-900 via-slate-900 to-amber-950/30 border border-amber-500/25 rounded-3xl p-5 shadow-xl flex flex-col justify-between">
+                    <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <h2 className="text-base sm:text-lg font-extrabold text-white">
+                            {currentUser.name}님의 투표 예산 (총 50점)
+                          </h2>
+                          {mySubmittedBallot && !hasUnsavedChanges && (
+                            <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                              ✓ 저장됨
+                            </span>
+                          )}
+                          {hasUnsavedChanges && (
+                            <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 animate-pulse">
+                              저장 필요
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-400 mt-1">
+                          한 곡당 최대 <strong className="text-amber-300">15점</strong>까지 배분 가능하며, 하단 저장 버튼을 누르면 실시간 합산됩니다.
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-3 bg-slate-950/80 border border-white/10 rounded-2xl px-3.5 py-2">
+                        <div>
+                          <div className="text-[10px] text-slate-400">배분 완료</div>
+                          <div className="text-lg font-black text-amber-400 font-mono">
+                            {usedPoints}<span className="text-xs font-normal text-slate-500">/50</span>
+                          </div>
+                        </div>
+                        <div className="h-7 w-px bg-white/10" />
+                        <div>
+                          <div className="text-[10px] text-slate-400">남은 점수</div>
+                          <div className={`text-lg font-black font-mono ${remainingPoints === 0 ? 'text-emerald-400' : 'text-white'}`}>
+                            {remainingPoints}점
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="w-full h-2.5 bg-slate-950 rounded-full overflow-hidden border border-white/5">
+                      <div
+                        className="h-full bg-gradient-to-r from-amber-400 via-yellow-400 to-emerald-400 transition-all duration-300"
+                        style={{ width: `${Math.min(100, (usedPoints / TOTAL_POINTS_BUDGET) * 100)}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="lg:col-span-5 bg-slate-900/90 border border-white/10 rounded-3xl p-5 shadow-xl flex flex-col justify-between">
+                    <div className="flex items-center justify-between gap-2 mb-3">
+                      <div>
+                        <h3 className="text-base font-extrabold text-white">
+                          🎧 내가 추천한 올해의 노래
+                        </h3>
+                        <p className="text-xs text-slate-400 mt-0.5">
+                          1인당 최대 {MAX_SONGS_PER_USER}곡까지 유튜브 링크로 등록 가능
+                        </p>
+                      </div>
+                      <span className="text-xs font-black px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                        {myNominatedSongs.length} / {MAX_SONGS_PER_USER}곡
+                      </span>
+                    </div>
+
+                    {!timeLeft.isClosed && myNominatedSongs.length < MAX_SONGS_PER_USER ? (
+                      <button
+                        type="button"
+                        onClick={() => setShowNominateForm((prev) => !prev)}
+                        className="w-full py-2.5 px-4 rounded-xl font-bold text-xs sm:text-sm bg-white/10 hover:bg-amber-400 hover:text-slate-950 text-amber-300 border border-amber-400/30 transition"
+                      >
+                        {showNominateForm
+                          ? '✕ 추천곡 입력창 닫기'
+                          : `+ 올해의 노래 추천하기 (${MAX_SONGS_PER_USER - myNominatedSongs.length}곡 남음)`}
+                      </button>
+                    ) : (
+                      <div className="text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 rounded-xl px-3 py-2.5 text-center font-medium">
+                        {timeLeft.isClosed
+                          ? '추천 기간이 마감되었습니다.'
+                          : '추천곡 3곡을 모두 등록했습니다! (본인 곡 삭제 후 재등록 가능)'}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {showNominateForm && !timeLeft.isClosed && myNominatedSongs.length < MAX_SONGS_PER_USER && (
+                  <form
+                    onSubmit={handleAddSong}
+                    className="bg-slate-900/95 border border-amber-400/40 rounded-3xl p-5 sm:p-6 shadow-2xl space-y-4"
+                  >
+                    <div className="flex items-center justify-between border-b border-white/10 pb-3">
+                      <h3 className="text-base font-extrabold text-amber-300">
+                        ✨ 새 추천곡 등록 ({myNominatedSongs.length + 1}번째 곡)
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => setShowNominateForm(false)}
+                        className="text-slate-400 hover:text-white p-1"
+                      >
+                        ✕
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                          곡 제목 *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={songTitle}
+                          onChange={(e) => setSongTitle(e.target.value)}
+                          placeholder="예: Supernova"
+                          className="w-full bg-slate-950 border border-white/15 focus:border-amber-400 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-slate-600 outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                          아티스트 *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={songArtist}
+                          onChange={(e) => setSongArtist(e.target.value)}
+                          placeholder="예: aespa"
+                          className="w-full bg-slate-950 border border-white/15 focus:border-amber-400 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-slate-600 outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                          유튜브 링크 (일반/쇼츠/뮤직) *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={songYoutubeUrl}
+                          onChange={(e) => setSongYoutubeUrl(e.target.value)}
+                          placeholder="https://youtu.be/..."
+                          className="w-full bg-slate-950 border border-white/15 focus:border-amber-400 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-slate-600 outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 items-center">
+                      <div className="sm:col-span-8">
+                        <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                          한줄 추천평 (선택)
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={80}
+                          value={songComment}
+                          onChange={(e) => setSongComment(e.target.value)}
+                          placeholder="예: 올해 가장 많이 들은 인생곡!"
+                          className="w-full bg-slate-950 border border-white/15 focus:border-amber-400 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-slate-600 outline-none"
+                        />
+                      </div>
+                      <div className="sm:col-span-4 sm:pt-5">
+                        <button
+                          type="submit"
+                          disabled={isAddingSong}
+                          className="w-full py-2.5 px-4 rounded-xl font-bold text-sm text-slate-950 bg-gradient-to-r from-amber-400 to-yellow-500 hover:brightness-105 transition shadow-lg shadow-amber-500/20 disabled:opacity-50"
+                        >
+                          {isAddingSong ? '공유 저장 중...' : '+ 후보곡 등록 완료'}
+                        </button>
+                      </div>
+                    </div>
+
+                    {extractYouTubeId(songYoutubeUrl) && (
+                      <div className="flex items-center gap-3 p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30">
+                        <img
+                          src={`https://img.youtube.com/vi/${extractYouTubeId(songYoutubeUrl)}/mqdefault.jpg`}
+                          alt="썸네일 미리보기"
+                          className="w-24 aspect-video object-cover rounded-lg"
+                        />
+                        <div className="text-xs text-emerald-300 font-semibold">
+                          ✓ 유튜브 영상이 정상 인식되었습니다! 등록 후 바로 미리듣기가 가능합니다.
+                        </div>
+                      </div>
+                    )}
+                  </form>
+                )}
+
+                {songs.length === 0 ? (
+                  <div className="bg-slate-900/60 border border-white/10 rounded-3xl p-12 text-center">
+                    <div className="text-4xl mb-3">🎶</div>
+                    <h3 className="text-lg font-bold text-slate-300">아직 등록된 올해의 추천곡이 없습니다</h3>
+                    <p className="text-sm text-slate-500 mt-1 mb-5">
+                      위 &apos;올해의 노래 추천하기&apos; 버튼을 눌러 올해 가장 좋았던 노래 3곡을 등록해보세요!
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setShowNominateForm(true)}
+                      className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-amber-400 text-slate-950 font-bold text-sm hover:bg-amber-300 transition"
+                    >
+                      + 첫 번째 추천곡 등록하기
+                    </button>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                    {songs.map((song) => {
+                      const currentPts = Number(myAllocations[song.id]) || 0;
+                      const isPlaying = playingSongId === song.id;
+                      const isMySong = song.nominatorId === currentUser.id;
+                      const maxCanAdd = Math.min(
+                        MAX_POINTS_PER_SONG,
+                        currentPts + remainingPoints
+                      );
+
+                      return (
+                        <div
+                          key={song.id}
+                          className={`bg-slate-900/85 border rounded-3xl overflow-hidden transition flex flex-col justify-between ${
+                            currentPts > 0
+                              ? 'border-amber-400/55 shadow-lg shadow-amber-500/10'
+                              : 'border-white/10 hover:border-white/20'
+                          }`}
+                        >
+                          <div>
+                            {isPlaying ? (
+                              <div className="relative aspect-video w-full bg-black">
+                                <iframe
+                                  className="w-full h-full"
+                                  src={`https://www.youtube.com/embed/${song.youtubeId}?autoplay=1`}
+                                  title={song.title}
+                                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                                  allowFullScreen
+                                />
+                                <button
+                                  onClick={() => setPlayingSongId(null)}
+                                  className="absolute top-2.5 right-2.5 bg-black/80 hover:bg-black text-white text-xs px-2.5 py-1 rounded-full border border-white/20"
+                                >
+                                  ✕ 닫기
+                                </button>
+                              </div>
+                            ) : (
+                              <div
+                                onClick={() => setPlayingSongId(song.id)}
+                                className="relative aspect-video w-full bg-slate-950 overflow-hidden cursor-pointer group"
+                              >
+                                <img
+                                  src={`https://img.youtube.com/vi/${song.youtubeId}/hqdefault.jpg`}
+                                  alt={song.title}
+                                  className="w-full h-full object-cover opacity-80 group-hover:opacity-100 group-hover:scale-105 transition duration-500"
+                                />
+                                <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/20 to-transparent" />
+                                <div className="absolute inset-0 flex items-center justify-center">
+                                  <div className="w-14 h-14 rounded-full bg-amber-400/95 text-slate-950 flex items-center justify-center shadow-xl group-hover:scale-110 transition text-xl font-bold pl-1">
+                                    ▶
+                                  </div>
+                                </div>
+                                <span className="absolute top-3 left-3 px-2.5 py-1 rounded-full text-[11px] font-bold bg-black/75 backdrop-blur-md text-amber-300 border border-white/10">
+                                  추천: {song.nominatorName}
+                                </span>
+                                {isMySong && !timeLeft.isClosed && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setDeleteTargetSong(song);
+                                    }}
+                                    className="absolute top-3 right-3 px-2.5 py-1 rounded-full bg-black/75 hover:bg-rose-600 text-xs text-slate-300 hover:text-white border border-white/15 transition"
+                                  >
+                                    삭제
+                                  </button>
+                                )}
+                                <span className="absolute bottom-3 right-3 px-2.5 py-1 rounded-full text-[11px] font-medium bg-black/75 text-white">
+                                  🔊 미리듣기
+                                </span>
+                              </div>
+                            )}
+
+                            <div className="p-5 pb-3">
+                              <h3 className="text-lg font-extrabold text-white line-clamp-1">
+                                {song.title}
+                              </h3>
+                              <p className="text-sm font-medium text-amber-300/90 mt-0.5">
+                                {song.artist}
+                              </p>
+                              {song.comment && (
+                                <p className="mt-2.5 text-xs text-slate-300 bg-white/[0.04] border border-white/5 rounded-xl px-3 py-2 leading-relaxed">
+                                  &ldquo;{song.comment}&rdquo;
+                                </p>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="p-5 pt-3 border-t border-white/5 bg-slate-950/45">
+                            <div className="flex items-center justify-between mb-2">
+                              <span className="text-xs font-semibold text-slate-400">
+                                내 배분 점수 (최대 15점)
+                              </span>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={timeLeft.isClosed || currentPts <= 0}
+                                  onClick={() => handlePointChange(song.id, currentPts - 1)}
+                                  className="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-30 flex items-center justify-center font-bold text-white transition"
+                                >
+                                  -
+                                </button>
+                                <span
+                                  className={`w-12 text-center font-mono text-lg font-black ${
+                                    currentPts > 0 ? 'text-amber-400' : 'text-slate-500'
+                                  }`}
+                                >
+                                  {currentPts}점
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={timeLeft.isClosed || currentPts >= maxCanAdd}
+                                  onClick={() => handlePointChange(song.id, currentPts + 1)}
+                                  className="w-8 h-8 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 text-amber-300 disabled:opacity-30 flex items-center justify-center font-bold transition"
+                                >
+                                  +
+                                </button>
+                              </div>
+                            </div>
+
+                            <input
+                              type="range"
+                              min={0}
+                              max={MAX_POINTS_PER_SONG}
+                              value={currentPts}
+                              disabled={timeLeft.isClosed}
+                              onChange={(e) => handlePointChange(song.id, Number(e.target.value))}
+                              className="w-full accent-amber-400 cursor-pointer h-2 bg-slate-800 rounded-lg"
+                            />
+                            <div className="flex justify-between text-[10px] text-slate-500 font-mono mt-1">
+                              <span>0점</span>
+                              <span>5점</span>
+                              <span>10점</span>
+                              <span>15점 (MAX)</span>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {activeTab === 'leaderboard' && (
+              <div className="space-y-6">
+                <div className="bg-slate-900/90 border border-white/10 rounded-3xl p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                  <div>
+                    <h2 className="text-lg font-extrabold text-white">
+                      🏆 2026 올해의 노래 실시간 집계
+                    </h2>
+                    <p className="text-xs text-slate-400 mt-1">
+                      현재까지 총 <strong className="text-white">{ballots.length}명 / {ACCOUNTS.length}명</strong>의 친구가 투표를 완료했습니다. (12월 31일 자정 최종 확정)
+                    </p>
+                  </div>
+                  <div className="text-xs bg-amber-500/10 border border-amber-500/30 text-amber-300 px-3.5 py-2 rounded-xl font-medium">
+                    만점 기준: 6명 × 15점 = 최대 90점
+                  </div>
+                </div>
+
+                {rankedSongs.length > 0 && rankedSongs[0].totalScore > 0 && (
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    {rankedSongs.slice(0, 3).map((song, idx) => {
+                      const podiumStyles = [
+                        {
+                          badge: '🥇 1위 • 올해의 노래 대상 후보',
+                          border: 'border-amber-400/70 bg-gradient-to-b from-amber-500/20 via-slate-900 to-slate-950',
+                          scoreColor: 'text-amber-300',
+                        },
+                        {
+                          badge: '🥈 2위 • 최우수상 후보',
+                          border: 'border-slate-300/40 bg-gradient-to-b from-slate-400/10 via-slate-900 to-slate-950',
+                          scoreColor: 'text-slate-200',
+                        },
+                        {
+                          badge: '🥉 3위 • 우수상 후보',
+                          border: 'border-amber-700/50 bg-gradient-to-b from-orange-700/15 via-slate-900 to-slate-950',
+                          scoreColor: 'text-amber-500',
+                        },
+                      ][idx];
+
+                      return (
+                        <div
+                          key={song.id}
+                          className={`rounded-3xl border p-5 flex flex-col justify-between shadow-xl ${podiumStyles.border}`}
+                        >
+                          <div>
+                            <div className="flex items-center justify-between gap-2 mb-3">
+                              <span className="text-[11px] font-extrabold px-2.5 py-1 rounded-full bg-white/10 text-white">
+                                {podiumStyles.badge}
+                              </span>
+                              <span className="text-xs text-slate-400">추천: {song.nominatorName}</span>
+                            </div>
+                            <div className="aspect-video rounded-2xl overflow-hidden bg-black mb-3">
+                              <img
+                                src={`https://img.youtube.com/vi/${song.youtubeId}/hqdefault.jpg`}
+                                alt={song.title}
+                                className="w-full h-full object-cover"
+                              />
+                            </div>
+                            <h3 className="text-lg font-extrabold text-white line-clamp-1">{song.title}</h3>
+                            <p className="text-xs text-amber-300/90 mt-0.5">{song.artist}</p>
+                          </div>
+
+                          <div className="mt-4 pt-3 border-t border-white/10 flex items-end justify-between">
+                            <div className="flex flex-wrap gap-1">
+                              {song.voters.map((v) => (
+                                <span
+                                  key={v.userId}
+                                  className="text-[10px] px-2 py-0.5 rounded-full bg-white/10 text-slate-200"
+                                >
+                                  {v.userName} {v.points}점
+                                </span>
+                              ))}
+                            </div>
+                            <div className={`text-2xl font-black font-mono shrink-0 ${podiumStyles.scoreColor}`}>
+                              {song.totalScore}점
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {rankedSongs.length === 0 ? (
+                  <div className="text-center py-16 text-slate-500 bg-slate-900/50 rounded-3xl border border-white/10">
+                    등록된 후보곡이 없습니다.
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {rankedSongs.map((song, index) => {
+                      const rank = index + 1;
+                      const isTop1 = rank === 1 && song.totalScore > 0;
+                      const isPlaying = playingSongId === song.id;
+
+                      return (
+                        <div
+                          key={song.id}
+                          className={`rounded-3xl border overflow-hidden transition ${
+                            isTop1
+                              ? 'bg-gradient-to-r from-amber-500/15 via-slate-900 to-slate-900 border-amber-400/60'
+                              : 'bg-slate-900/75 border-white/10'
+                          }`}
+                        >
+                          <div className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                            <div className="flex items-center gap-4">
+                              <div
+                                className={`w-10 h-10 rounded-2xl flex items-center justify-center font-black text-base shrink-0 ${
+                                  isTop1
+                                    ? 'bg-gradient-to-br from-amber-300 to-yellow-600 text-slate-950'
+                                    : 'bg-white/5 text-slate-300'
+                                }`}
+                              >
+                                {rank}
+                              </div>
+
+                              <button
+                                onClick={() => setPlayingSongId(isPlaying ? null : song.id)}
+                                className="relative w-20 sm:w-24 aspect-video rounded-xl overflow-hidden bg-black shrink-0 group"
+                              >
+                                <img
+                                  src={`https://img.youtube.com/vi/${song.youtubeId}/mqdefault.jpg`}
+                                  alt={song.title}
+                                  className="w-full h-full object-cover opacity-85 group-hover:opacity-100"
+                                />
+                                <div className="absolute inset-0 flex items-center justify-center bg-black/30 text-white text-sm">
+                                  ▶
+                                </div>
+                              </button>
+
+                              <div className="min-w-0">
+                                <span className="text-[11px] text-slate-400">
+                                  추천: <strong className="text-slate-200">{song.nominatorName}</strong>
+                                </span>
+                                <h3 className="text-base sm:text-lg font-extrabold text-white truncate">
+                                  {song.title}
+                                </h3>
+                                <p className="text-xs text-amber-300/90">{song.artist}</p>
+                              </div>
+                            </div>
+
+                            <div className="flex sm:flex-col items-center sm:items-end justify-between border-t sm:border-t-0 pt-3 sm:pt-0 border-white/5">
+                              <div className="text-2xl font-black font-mono text-amber-400">
+                                {song.totalScore}
+                                <span className="text-xs font-normal text-slate-400 ml-1">점</span>
+                              </div>
+                              <div className="flex flex-wrap justify-end gap-1 mt-1">
+                                {song.voters.length === 0 ? (
+                                  <span className="text-[11px] text-slate-500">득표 없음</span>
+                                ) : (
+                                  song.voters.map((v) => (
+                                    <span
+                                      key={v.userId}
+                                      className="text-[10px] px-2 py-0.5 rounded-full bg-white/10 text-slate-200"
+                                    >
+                                      {v.userName} {v.points}점
+                                    </span>
+                                  ))
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
+                          {isPlaying && (
+                            <div className="border-t border-white/10 bg-black p-3">
+                              <div className="max-w-2xl mx-auto aspect-video rounded-xl overflow-hidden">
+                                <iframe
+                                  className="w-full h-full"
+                                  src={`https://www.youtube.com/embed/${song.youtubeId}?autoplay=1`}
+                                  title={song.title}
+                                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                                  allowFullScreen
+                                />
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {activeTab === 'accounts' && (
+              <div className="max-w-3xl mx-auto space-y-5">
+                <div className="bg-slate-900/90 border border-white/10 rounded-3xl p-6 shadow-xl">
+                  <h2 className="text-lg font-extrabold text-white mb-2">
+                    👥 참여 친구 6명 전용 계정 &amp; 규칙 안내
+                  </h2>
+                  <p className="text-xs sm:text-sm text-slate-400 leading-relaxed mb-5">
+                    각 친구가 자신의 스마트폰이나 PC로 접속하여 본인 아이디로 로그인하면 추천곡과 투표 점수가 실시간으로 공유 저장소에 기록됩니다. 한 계정당 1개의 투표 내역만 저장되어 중복 투표가 방지됩니다.
+                  </p>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {ACCOUNTS.map((acc) => {
+                      const hasVoted = ballots.some((b) => b.userId === acc.id);
+                      const nomCount = songs.filter((s) => s.nominatorId === acc.id).length;
+                      return (
+                        <div
+                          key={acc.id}
+                          className="p-4 rounded-2xl bg-slate-950/90 border border-white/10 flex items-center justify-between"
+                        >
+                          <div className="flex items-center gap-3">
+                            <div
+                              className={`w-10 h-10 rounded-xl bg-gradient-to-br ${acc.color} flex items-center justify-center font-bold text-white`}
+                            >
+                              {acc.name.slice(0, 1)}
+                            </div>
+                            <div>
+                              <div className="font-bold text-white text-sm">{acc.name}</div>
+                              <div className="text-xs font-mono text-slate-400">
+                                ID: <span className="text-amber-300">{acc.id}</span> / PW:{' '}
+                                <span className="text-slate-300">{acc.pw}</span>
+                              </div>
+                            </div>
+                          </div>
+                          <div className="text-right">
+                            <div className="text-[11px] text-slate-400">추천 {nomCount}/3곡</div>
+                            <div
+                              className={`text-xs font-bold mt-0.5 ${
+                                hasVoted ? 'text-emerald-400' : 'text-slate-500'
+                              }`}
+                            >
+                              {hasVoted ? '투표 완료' : '미투표'}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+          </main>
+
+          {!timeLeft.isClosed && songs.length > 0 && (
+            <div className="fixed bottom-0 inset-x-0 z-30 bg-slate-950/90 backdrop-blur-xl border-t border-white/15 px-4 py-3.5 shadow-2xl">
+              <div className="max-w-6xl mx-auto flex items-center justify-between gap-3">
+                <div className="text-xs sm:text-sm">
+                  <span className="text-slate-400">배분 현황: </span>
+                  <strong className="font-mono text-base sm:text-lg text-amber-400">
+                    {usedPoints}
+                  </strong>
+                  <span className="text-slate-400"> / 50점</span>
+                  <span className="hidden sm:inline text-slate-500 ml-2">
+                    (남은 점수: {remainingPoints}점)
+                  </span>
+                </div>
+
+                <button
+                  onClick={handleSaveVote}
+                  disabled={isSavingVote || usedPoints === 0}
+                  className={`px-5 sm:px-7 py-3 rounded-xl font-extrabold text-xs sm:text-sm transition shadow-lg ${
+                    hasUnsavedChanges
+                      ? 'bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-500 text-slate-950 shadow-amber-500/25 hover:brightness-105'
+                      : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-emerald-500/20'
+                  } disabled:opacity-40`}
+                >
+                  {isSavingVote
+                    ? '공유 저장소에 기록 중...'
+                    : mySubmittedBallot
+                    ? hasUnsavedChanges
+                      ? '✓ 변경된 투표 저장하기'
+                      : '✓ 투표 저장 완료 (수정 가능)'
+                    : '✓ 투표 저장하기'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {deleteTargetSong && (
+            <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+              <div className="bg-slate-900 border border-white/15 rounded-3xl max-w-sm w-full p-6 shadow-2xl">
+                <h3 className="text-lg font-bold text-white mb-2">추천곡을 삭제할까요?</h3>
+                <p className="text-sm text-slate-400 mb-6">
+                  <strong className="text-amber-300">&apos;{deleteTargetSong.title}&apos;</strong> 곡을 삭제하면 모든 친구의 화면에서 즉시 제거됩니다.
+                </p>
+                <div className="flex gap-2.5">
+                  <button
+                    onClick={() => setDeleteTargetSong(null)}
+                    className="flex-1 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-sm font-semibold text-slate-200 transition"
+                  >
+                    취소
+                  </button>
+                  <button
+                    onClick={confirmDeleteSong}
+                    className="flex-1 py-2.5 rounded-xl bg-rose-500 hover:bg-rose-600 text-sm font-bold text-white transition"
+                  >
+                    삭제하기
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {toast && (
+            <div className="fixed top-20 left-1/2 -translate-x-1/2 z-50 px-4 w-full max-w-md pointer-events-none">
+              <div
+                className={`rounded-2xl px-4 py-3 shadow-2xl border backdrop-blur-xl text-sm font-semibold ${
+                  toast.type === 'error'
+                    ? 'bg-rose-950/90 border-rose-500/40 text-rose-200'
+                    : 'bg-slate-900/95 border-amber-400/40 text-amber-200'
+                }`}
+              >
+                {toast.type === 'error' ? `⚠️ ${toast.message}` : `✨ ${toast.message}`}
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
