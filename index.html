@@ -29,7 +29,7 @@
     // ============================================================================
     // [1] 기본 참여자 계정 설정 영역 (웹사이트 '계정 안내' 탭에서 언제든 추가 초대 가능!)
     // ============================================================================
-    const DEFAULT_ACCOUNTS = [
+        const DEFAULT_ACCOUNTS = [
       { id: 'sw', pw: 'ws', name: '박승원', color: 'from-amber-400 to-yellow-600' },
       { id: 'ps', pw: 'sp', name: '박신', color: 'from-purple-400 to-indigo-600' },
       { id: 'jh', pw: 'hj', name: '이재현', color: 'from-emerald-400 to-teal-600' },
@@ -50,6 +50,7 @@
     ];
 
     // 투표 규칙 상수
+    const ADMIN_USER_IDS = ['sw']; // 관리자 권한을 가질 아이디 목록 (승원)
     const MAX_SONGS_PER_USER = 3;
     const TOTAL_POINTS_BUDGET = 50;
     const MAX_POINTS_PER_SONG = 15;
@@ -334,6 +335,11 @@
         if (!currentUser) return [];
         return songs.filter((s) => s.nominatorId === currentUser.id);
       }, [songs, currentUser]);
+
+      const isAdmin = useMemo(() => {
+        if (!currentUser) return false;
+        return ADMIN_USER_IDS.includes(currentUser.id.toLowerCase());
+      }, [currentUser]);
 
       const usedPoints = useMemo(() => {
         return Object.values(myAllocations).reduce((acc, val) => acc + (Number(val) || 0), 0);
@@ -886,9 +892,14 @@
                   >
                     {currentUser.name.slice(0, 1)}
                   </div>
-                  <div className="text-xs">
+                  <div className="text-xs flex items-center gap-1.5">
                     <span className="font-bold text-white">{currentUser.name}</span>
-                    <span className="text-slate-400 ml-1">({currentUser.id})</span>
+                    <span className="text-slate-400">({currentUser.id})</span>
+                    {isAdmin && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-400/20 text-amber-300 border border-amber-400/40 text-[10px] font-extrabold">
+                        👑 관리자
+                      </span>
+                    )}
                   </div>
                 </div>
                 <button
@@ -1175,6 +1186,7 @@
                       const currentPts = Number(myAllocations[song.id]) || 0;
                       const isPlaying = playingSongId === song.id;
                       const isMySong = song.nominatorId === currentUser.id;
+                      const canDeleteSong = (isMySong || isAdmin) && !timeLeft.isClosed;
                       const maxCanAdd = Math.min(
                         MAX_POINTS_PER_SONG,
                         currentPts + remainingPoints
@@ -1225,17 +1237,17 @@
                                 <span className="absolute top-3 left-3 px-2.5 py-1 rounded-full text-[11px] font-bold bg-black/75 backdrop-blur-md text-amber-300 border border-white/10">
                                   추천: {song.nominatorName}
                                 </span>
-                                {isMySong && !timeLeft.isClosed && (
+                                {canDeleteSong && (
                                   <button
                                     type="button"
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       setDeleteTargetSong(song);
                                     }}
-                                    title="내가 등록한 곡 삭제"
-                                    className="absolute top-3 right-3 px-2.5 py-1 rounded-full bg-black/75 hover:bg-rose-600 text-xs text-slate-200 hover:text-white border border-white/15 transition"
+                                    title={isMySong ? '내가 등록한 곡 삭제' : '관리자 권한으로 곡 삭제'}
+                                    className="absolute top-3 right-3 px-2.5 py-1 rounded-full bg-black/75 hover:bg-rose-600 text-xs text-slate-200 hover:text-white border border-white/15 transition cursor-pointer"
                                   >
-                                    삭제
+                                    {isMySong ? '삭제' : '👑 관리자 삭제'}
                                   </button>
                                 )}
                                 <span className="absolute bottom-3 right-3 px-2.5 py-1 rounded-full text-[11px] font-medium bg-black/75 text-white">
@@ -1713,9 +1725,13 @@
           {deleteTargetSong && (
             <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
               <div className="bg-slate-900 border border-white/15 rounded-3xl max-w-sm w-full p-6 shadow-2xl">
-                <h3 className="text-lg font-bold text-white mb-2">추천곡을 삭제할까요?</h3>
+                <h3 className="text-lg font-bold text-white mb-2">
+                  {deleteTargetSong.nominatorId === currentUser.id
+                    ? '추천곡을 삭제할까요?'
+                    : '👑 관리자 권한으로 삭제할까요?'}
+                </h3>
                 <p className="text-sm text-slate-400 mb-6">
-                  <strong className="text-amber-300">&apos;{deleteTargetSong.title}&apos;</strong> 곡을 삭제하면 모든 친구의 화면에서 즉시 제거됩니다.
+                  <strong className="text-amber-300">&apos;{deleteTargetSong.title}&apos;</strong> (추천: {deleteTargetSong.nominatorName}) 곡을 삭제하면 모든 친구의 화면에서 즉시 제거됩니다.
                 </p>
                 <div className="flex gap-2.5">
                   <button
